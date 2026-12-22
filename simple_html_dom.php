@@ -1668,9 +1668,16 @@ class simple_html_dom
 		// commenter is required here, not cryptographic strength, so fall back
 		// instead of letting a missing CSPRNG throw and turn this parse (which
 		// runs on every page) into a fatal error.
-		try {
-			$rand = bin2hex( random_bytes( 8 ) );
-		} catch ( \Exception $e ) {
+		// random_bytes() needs PHP 7.0; on PHP 5.x (PrestaShop 1.6 shops) calling
+		// it is an undefined-function fatal that no catch can intercept, so the
+		// existence check must happen before the call.
+		if ( function_exists( 'random_bytes' ) ) {
+			try {
+				$rand = bin2hex( random_bytes( 8 ) );
+			} catch ( \Exception $e ) {
+				$rand = md5( uniqid( (string) mt_rand(), true ) );
+			}
+		} else {
 			$rand = md5( uniqid( (string) mt_rand(), true ) );
 		}
 		// Trailing space is deliberate: an attribute name stops at a space, so a
@@ -2373,14 +2380,23 @@ class simple_html_dom
 			// resolving a URL scheme, so normalise the same way before checking.
 			$probe = html_entity_decode($value, ENT_QUOTES | ENT_HTML5, 'UTF-8');
 			$probe = strtolower(preg_replace('/[\x00-\x20\x7f]+/', '', $probe));
-			if (preg_match('/^(javascript|vbscript|data|livescript|mocha):/', $probe)) {
+			if (preg_match('/^(javascript|vbscript|livescript|mocha):/', $probe)) {
+				return '';
+			}
+			// data: is refused except data:image/*: an image payload cannot script
+			// the embedding page, while e.g. data:text/html can. Inline images are
+			// legitimate here — an XML prolog inside a data:image/svg+xml URL is
+			// stashed as noise, so the URL must survive its restoration.
+			if (substr($probe, 0, 5) === 'data:' && substr($probe, 0, 11) !== 'data:image/') {
 				return '';
 			}
 		}
 
 		// ENT_QUOTES (HTML 4.01 entity names) so the apostrophe becomes &#039;,
 		// matching the convention makeup() already uses for attribute values.
-		return htmlspecialchars($value, ENT_QUOTES, 'UTF-8', false);
+		// ENT_SUBSTITUTE so a non-UTF-8 byte (Latin-1 era stores) degrades to
+		// U+FFFD instead of discarding the whole attribute value.
+		return htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8', false);
 	}
 
 	function search_noise($text)
